@@ -159,6 +159,9 @@ button{min-height:40px;border-radius:10px}button.pri{color:#241018}button:focus-
 #sec-captions textarea{font-size:16px;min-height:74px;line-height:1.65;resize:vertical}
 #sec-captions .item .t{overflow:visible;white-space:normal;padding-block:4px;line-height:1.45}
 #sec-captions .item .x{min-width:34px;text-align:center}
+.capbar{height:8px;border-radius:99px;background:#2a2f3d;overflow:hidden;margin:8px 0 4px}
+.capbar[hidden]{display:none}
+.capbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ff6f91,#ffb46f);transition:width .25s}
 #sec-captions .caption-time{font-size:12px;color:var(--dim);margin-top:8px;direction:ltr;text-align:right}
 </style>
 </head>
@@ -738,7 +741,8 @@ function renderTitles(caption){
     n.textContent=caption?'اكتب كل جملة في سطر عشان تقسّمها لكابشن متتابع.':'ضيف نص وحدد مكانه وشكله ووقت ظهوره.';p.appendChild(n);return}
   records.forEach(t=>{const d=document.createElement('div');d.className='item'+(S[key]===t.id?' on':'');
     d.innerHTML='<div class="t">'+t.text.replace(/</g,'&lt;').slice(0,40)+' · '+fmt(t.start)+'-'+fmt(t.end)+'</div><div class="x">✕</div>';
-    d.querySelector('.t').onclick=()=>{S[key]=t.id;render();seekTo2(t.start+0.05)};
+    d.querySelector('.t').onclick=()=>{S[key]=t.id;render();seekTo2(t.start+0.05);
+      if(caption){const nx=$('#sec-captions textarea');if(nx){nx.focus();nx.setSelectionRange(nx.value.length,nx.value.length)}}};
     d.querySelector('.x').onclick=()=>{S.texts=S.texts.filter(x=>x.id!==t.id);if(S[key]===t.id)S[key]=null;
       render();draw(S.t);save()};
     p.appendChild(d)});
@@ -751,6 +755,14 @@ function renderTitles(caption){
   const done=()=>{if(pendingEdit?.group===ta)finishEdit()};
   ta.addEventListener('blur',done);ta.addEventListener('compositionend',done);
   p.appendChild(ta);
+  if(caption){
+    const quick=document.createElement('button');quick.type='button';quick.textContent='تم، اللي بعده';quick.style.marginTop='6px';
+    quick.onclick=()=>{
+      const idx=records.findIndex(x=>x.id===t.id),nxt=records[idx+1]||records[0];
+      if(nxt){S.selCaption=nxt.id;renderCaptions();const nx=$('#sec-captions textarea');if(nx){nx.focus();nx.setSelectionRange(nx.value.length,nx.value.length)}seekTo2(nxt.start+0.05)}
+    };
+    p.appendChild(quick);
+  }
   if(caption){
     const cap=document.createElement('button');cap.textContent='قسّمه لكابشن متتابع (سطر لكل لقطة)';
     cap.onclick=()=>makeCaptions(t);cap.style.marginTop='6px';p.appendChild(cap);
@@ -1578,6 +1590,7 @@ function renderPhraseTrack(){
 const SPEECH={auto:{busy:false,msg:''},tts:{busy:false,msg:'',text:'',voice:'ar_JO-kareem-low'}};
 let recognizerPromise;
 function speechNode(kind,id,message){SPEECH[kind].msg=message;const n=$(id);if(n)n.textContent=message}
+function capBar(pct){const b=$('#capBar');if(!b)return;b.hidden=!(pct>=0);const f=b.querySelector('i');if(f)f.style.width=Math.max(0,Math.min(100,pct))+'%'}
 function progressLabel(data){const n=data?.progress??(data?.total?data.loaded/data.total*100:NaN);return Number.isFinite(n)?' '+Math.round(n)+'%':''}
 async function recognizer(){
   if(!recognizerPromise)recognizerPromise=(async()=>{
@@ -1596,39 +1609,96 @@ async function pcmFor(blob){
 }
 function renderAuto(){
   const p=$('#sec-auto');p.replaceChildren();const n=document.createElement('p');n.className='note';
-  n.textContent='تجريبي ومجاني. النموذج بيتحمّل أول مرة، والصوت ما بيتبعتش. راجع الكلمات والتوقيت بعد التوليد، خصوصًا مع اللهجة المصرية أو الضوضاء. لحد دقيقتين من المقاطع في المرة.';
+  n.textContent='مجاني وبيشتغل على الجهاز، الصوت ما بيتبعتش. أول مرة بيحمّل نموذج الدقة العالية (حوالي ٢٥٠ ميجا) وبيتخزن بعدها. الوقت تقريبًا زي مدة الكلام اللي في التايملاين أو أطول على الموبايل، فسيبه على الشاشة لحد ما يخلص.';
   const b=document.createElement('button');b.type='button';b.className='pri';b.textContent='ولّد كابشن من المقاطع';b.disabled=SPEECH.auto.busy||!total();
-  b.onclick=autoCaptions;
+  b.onclick=autoCaptions;p.appendChild(b);
+  const bar=document.createElement('div');bar.className='capbar';bar.id='capBar';bar.hidden=true;bar.innerHTML='<i></i>';p.appendChild(bar);
+  if(SPEECH.auto.busy){const c=document.createElement('button');c.type='button';c.textContent='إلغاء';c.style.marginTop='6px';
+    c.onclick=()=>{SPEECH.auto.cancel=true;speechNode('auto','#autoStatus','جاري الإلغاء…')};p.appendChild(c)}
   const edit=document.createElement('button');edit.type='button';edit.textContent='تعديل الكابشن';edit.onclick=()=>openTool('captions');
   const status=document.createElement('p');status.id='autoStatus';status.className='note';status.setAttribute('role','status');status.textContent=SPEECH.auto.msg;
-  p.append(n,b,edit,status);
+  p.append(edit,status);
+}
+const CAP={model:'Xenova/whisper-small',capSec:1200,worker:null,busy:false,cancel:false,id:0,pending:new Map()};
+function capWorker(){
+  if(CAP.worker)return CAP.worker;
+  const src="let pipe=null;self.onmessage=async(e)=>{const d=e.data;try{if(d.type==='load'){const m=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js');m.env.allowLocalModels=false;m.env.backends.onnx.wasm.numThreads=1;pipe=await m.pipeline('automatic-speech-recognition',d.model,{device:'wasm',dtype:'q8',progress_callback:g=>self.postMessage({type:'progress',status:g.status||'',progress:g.progress||0,file:g.file||''})});self.postMessage({type:'ready'})}else if(d.type==='run'){const o=await pipe(d.pcm,{language:'arabic',task:'transcribe',return_timestamps:true});self.postMessage({type:'result',id:d.id,chunks:o.chunks||[],text:o.text||''})}}catch(err){self.postMessage({type:'error',id:d.id||0,message:String(err&&err.message||err)})}};";
+  CAP.worker=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
+  CAP.worker.onmessage=e=>{
+    const d=e.data;
+    if(d.type==='progress'){speechNode('auto','#autoStatus','جاري تحميل نموذج الكابشن (٢٥٠ ميجا أول مرة)…'+progressLabel(d));capBar(Number.isFinite(d.progress)?d.progress:0)}
+    else if(d.type==='ready'){const r=CAP.pending.get('ready');if(r){CAP.pending.delete('ready');r()}}
+    else if(d.type==='result'||d.type==='error'){const r=CAP.pending.get(d.id);if(r){CAP.pending.delete(d.id);d.type==='error'?r(Promise.reject(new Error(d.message))):r(d)}}
+  };
+  return CAP.worker;
+}
+function capLoad(w){
+  return new Promise((res,rej)=>{
+    CAP.pending.set('ready',res);
+    CAP.pending.set(0,rej);
+    w.postMessage({type:'load',model:CAP.model});
+  });
+}
+function capRun(w,pcm){
+  const id=++CAP.id;
+  return new Promise((res,rej)=>{CAP.pending.set(id,res);w.postMessage({type:'run',id,pcm},[pcm.buffer])});
 }
 async function autoCaptions(){
   if(SPEECH.auto.busy||!total())return;
-  const g=segs(),clips=new Map(g.map(x=>[x.c.blob,x.c]));
-  if([...clips.values()].reduce((n,c)=>n+c.dur,0)>120){speechNode('auto','#autoStatus','جرّب مقاطع أصلية مدتها دقيقتين أو أقل.');return}
-  const token=editKey(snapshot()),epoch=projectEpoch;SPEECH.auto.busy=true;SPEECH.auto.msg='جاري تجهيز الصوت…';renderAuto();
+  const g=segs(),kept=g.reduce((n,q)=>n+q.len,0);
+  if(kept>CAP.capSec){speechNode('auto','#autoStatus','اللي في التايملاين '+fmt(kept)+' والحد الأقصى '+fmt(CAP.capSec)+'. قصّر المقاطع وجرّب تاني.');return}
+  if(!CAP.warned){
+    const ok=confirm2('أول مرة هيحمّل نموذج الكابشن، حوالي ٢٥٠ ميجا من النت. يفضل تكون على الواي فاي. تحب نكمل؟');
+    if(!ok){speechNode('auto','#autoStatus','اتلغى. الكابشن محتاج تحميل النموذج أول مرة.');return}
+    CAP.warned=true;
+  }
+  const token=editKey(snapshot()),epoch=projectEpoch;
+  SPEECH.auto.busy=true;SPEECH.auto.cancel=false;SPEECH.auto.msg='جاري تجهيز النموذج…';renderAuto();
+  const t0=performance.now();
   try{
-    const trans=new Map();let pipe,failures=0;
-    for(const [blob,c] of clips){
-      let pcm;try{pcm=await pcmFor(blob)}catch(e){failures++;continue}
-      let loud=false;for(let j=0;j<pcm.length;j++)if(Math.abs(pcm[j])>.006){loud=true;break}if(!loud)continue;
-      pipe??=await recognizer();speechNode('auto','#autoStatus','جاري التعرّف على الكلام…');
-      const result=await pipe(pcm,{language:'arabic',task:'transcribe',return_timestamps:true,chunk_length_s:20,stride_length_s:3});trans.set(blob,result.chunks||[]);
+    const w=capWorker();await capLoad(w);
+    const cache=new Map(),lines=[];let done=0,offset=0,any=false;
+    for(const q of g){
+      if(SPEECH.auto.cancel)break;
+      let pcm=cache.get(q.c.blob);
+      if(!pcm){try{pcm=await pcmFor(q.c.blob)}catch(e){offset+=q.len;continue}cache.set(q.c.blob,pcm)}
+      const a=Math.max(0,Math.round(q.ss*16000)),b=Math.min(pcm.length,Math.round(q.se*16000));
+      if(b-a<8000){offset+=q.len;continue}
+      let loud=false;for(let j=a;j<b;j+=16)if(Math.abs(pcm[j])>.006){loud=true;break}
+      if(!loud){offset+=q.len;continue}
+      any=true;
+      const seg=pcm.subarray(a,b),WIN=20*16000,STR=3*16000;
+      for(let off=0;off<seg.length;off+=WIN-STR){
+        if(SPEECH.auto.cancel)break;
+        const win=seg.slice(off,Math.min(seg.length,off+WIN));
+        const winSec=win.length/16000;
+        const res=await capRun(w,win);
+        const base=off/16000;
+        for(const it of res.chunks||[]){
+          const text=(it.text||'').trim();if(!text)continue;
+          const st=Math.max(0,it.timestamp?.[0]??0),en=Math.min(winSec,it.timestamp?.[1]??winSec);
+          if(en-st<.15)continue;
+          lines.push({text,start:offset+(base+st-q.ss)/q.rate,end:offset+(base+en-q.ss)/q.rate});
+        }
+        done+=win.length/16000;
+        const el=(performance.now()-t0)/1000,pct=Math.min(99,Math.round(100*done/Math.max(1,kept)));
+        speechNode('auto','#autoStatus','خلصت '+pct+'% · '+fmt(Math.min(done,kept))+' من '+fmt(kept)+(done>2?' · فاضل حوالي '+fmt(Math.max(1,el*(kept-Math.min(done,kept))/Math.max(1,done))):''));capBar(pct);
+        if(off+WIN>=seg.length)break;
+      }
+      offset+=q.len;
+      if(SPEECH.auto.cancel)break;
     }
-    const lines=[];let offset=0;
-    for(const q of g){for(const item of trans.get(q.c.blob)||[]){
-      const start=Math.max(q.ss,item.timestamp[0]??0),end=Math.min(q.se,item.timestamp[1]??q.se),text=item.text.trim();
-      if(end-start>.08&&text)lines.push({id:nid(),caption:true,auto:true,text,start:offset+(start-q.ss)/q.rate,end:offset+(end-q.ss)/q.rate,
-        x:.5,y:.82,size:5,color:'#ffffff',bg:true,bold:true,anim:'none'});
-    }offset+=q.len}
+    if(SPEECH.auto.cancel){SPEECH.auto.msg='اتلغى، مفيش كابشن اتضاف.';return}
     await waitToEdit();
     if(epoch!==projectEpoch||editKey(snapshot())!==token){SPEECH.auto.msg='المشروع اتغيّر أثناء التوليد. شغّل الكابشن تاني.';return}
-    if(!lines.length){SPEECH.auto.msg=failures?'ملقتش كلام قابل للقراءة. جرّب MP4 بصوت AAC.':'ملقتش كلام واضح في المقاطع.';return}
-    beginEdit();S.texts.push(...lines);S.selCaption=lines[0].id;draw(S.t);updateTC();save();
-    SPEECH.auto.msg='اتضاف '+lines.length+' سطر. '+(failures?'في مقاطع صوتها ما اتفتحش. ':'')+'راجع النص والتوقيت من الكابشن.';
-  }catch(e){console.warn('Local captions:',e);SPEECH.auto.msg='التوليد ما كملش. اتأكد من النت لتحميل النموذج أو جرّب مقطع أقصر.'}
-  finally{SPEECH.auto.busy=false;renderAuto()}
+    if(!any||!lines.length){SPEECH.auto.msg='ملقتش كلام واضح في المقاطع.';return}
+    lines.sort((x,y)=>x.start-y.start);
+    const made=lines.map(l=>({id:nid(),caption:true,auto:true,text:l.text,start:l.start,end:Math.max(l.start+.2,l.end),
+      x:.5,y:.82,size:5,color:'#ffffff',bg:true,bold:true,anim:'none'}));
+    beginEdit();S.texts.push(...made);S.selCaption=made[0].id;draw(S.t);updateTC();save();
+    SPEECH.auto.msg='اتضاف '+made.length+' سطر في '+fmt((performance.now()-t0)/1000)+'. راجع الكلام من تعديل الكابشن.';
+  }catch(e){console.warn('Local captions:',e);SPEECH.auto.msg='التوليد ما كملش ('+String(e&&e.message||e).slice(0,60)+'). جرّب تاني.'}
+  finally{SPEECH.auto.busy=false;SPEECH.auto.cancel=false;renderAuto();capBar(-1)}
 }
 let ttsPromise;
 async function voiceWav(text,voice){
