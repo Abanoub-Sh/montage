@@ -1590,8 +1590,6 @@ function renderPhraseTrack(){
 const SPEECH={auto:{busy:false,msg:''},tts:{busy:false,msg:'',text:'',voice:'ar_JO-kareem-low'}};
 let recognizerPromise;
 function speechNode(kind,id,message){SPEECH[kind].msg=message;const n=$(id);if(n)n.textContent=message}
-function capBar(pct){const b=$('#capBar');if(!b)return;b.hidden=!(pct>=0);const f=b.querySelector('i');if(f)f.style.width=Math.max(0,Math.min(100,pct))+'%'}
-function progressLabel(data){const n=data?.progress??(data?.total?data.loaded/data.total*100:NaN);return Number.isFinite(n)?' '+Math.round(n)+'%':''}
 async function recognizer(){
   if(!recognizerPromise)recognizerPromise=(async()=>{
     const m=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js');
@@ -1609,9 +1607,10 @@ async function pcmFor(blob){
 }
 function renderAuto(){
   const p=$('#sec-auto');p.replaceChildren();const n=document.createElement('p');n.className='note';
-  n.textContent='مجاني وبيشتغل على الجهاز، الصوت ما بيتبعتش. أول مرة بيحمّل نموذج الدقة العالية (حوالي ٢٥٠ ميجا) وبيتخزن بعدها. الوقت تقريبًا زي مدة الكلام اللي في التايملاين أو أطول على الموبايل، فسيبه على الشاشة لحد ما يخلص.';
+  n.textContent='الموديل المجاني بيشتغل على الجهاز، والصوت ما بيتبعتش لأي مكان. أول مرة بيحمّل حوالي ٨٠ ميجا وبيتخزن، والمرات الجاية بتبدأ على طول.';
+  const q=document.createElement('p');q.className='note';q.textContent='الدقة في اللهجة المصرية ضعيفة، فالكابشن بيطلع ناقص وهتحتاج تصحّح الكلام بنفسك من تعديل الكابشن.';
   const b=document.createElement('button');b.type='button';b.className='pri';b.textContent='ولّد كابشن من المقاطع';b.disabled=SPEECH.auto.busy||!total();
-  b.onclick=autoCaptions;p.appendChild(b);
+  b.onclick=autoCaptions;p.append(n,q,b);
   const bar=document.createElement('div');bar.className='capbar';bar.id='capBar';bar.hidden=true;bar.innerHTML='<i></i>';p.appendChild(bar);
   if(SPEECH.auto.busy){const c=document.createElement('button');c.type='button';c.textContent='إلغاء';c.style.marginTop='6px';
     c.onclick=()=>{SPEECH.auto.cancel=true;speechNode('auto','#autoStatus','جاري الإلغاء…')};p.appendChild(c)}
@@ -1619,14 +1618,71 @@ function renderAuto(){
   const status=document.createElement('p');status.id='autoStatus';status.className='note';status.setAttribute('role','status');status.textContent=SPEECH.auto.msg;
   p.append(edit,status);
 }
-const CAP={model:'Xenova/whisper-small',capSec:1200,worker:null,busy:false,cancel:false,id:0,pending:new Map()};
+const CAP={model:'Xenova/whisper-base',capSec:120,worker:null,busy:false,cancel:false,id:0,pending:new Map(),warned:false};
+const CAP_FILES=['config.json','generation_config.json','preprocessor_config.json','tokenizer.json','tokenizer_config.json','onnx/encoder_model_quantized.onnx','onnx/decoder_model_merged_quantized.onnx'];
+const CAP_MB=80;
+function capBar(pct){const b=$('#capBar');if(!b)return;b.hidden=!(pct>=0);const f=b.querySelector('i');if(f)f.style.width=Math.max(0,Math.min(100,pct))+'%'}
+function progressLabel(data){const n=data?.progress??(data?.total?data.loaded/data.total*100:NaN);return Number.isFinite(n)?' '+Math.round(n)+'%':''}
+function capSize(url){
+  return fetch(url,{method:'HEAD'}).then(r=>Number(r.headers.get('content-length'))||0).catch(()=>0);
+}
+async function capFetchFile(url,onBytes){
+  let lastErr=null;
+  for(let attempt=0;attempt<3;attempt++){
+    if(CAP.cancel)throw new Error('CANCELLED');
+    try{
+      const res=await fetch(url,{cache:'no-store'});
+      if(!res.ok)throw new Error('HTTP '+res.status);
+      const total=Number(res.headers.get('content-length'))||0;
+      if(!res.body||!res.body.getReader){const blob=await res.blob();onBytes(blob.size);return blob}
+      const reader=res.body.getReader(),chunks=[];let got=0;
+      for(;;){
+        const step=await reader.read();
+        if(step.done)break;
+        chunks.push(step.value);got+=step.value.length;onBytes(step.value.length);
+      }
+      if(total&&got<total)throw new Error('NET short read');
+      return new Blob(chunks);
+    }catch(e){
+      lastErr=e;
+      if(CAP.cancel)throw new Error('CANCELLED');
+      await new Promise(r=>setTimeout(r,900*(attempt+1)));
+    }
+  }
+  throw new Error('NET '+(lastErr&&lastErr.message||''));
+}
+async function capEnsureModel(){
+  const root='https://huggingface.co/'+CAP.model+'/resolve/main/';
+  const cache=await caches.open('transformers-cache');
+  const plan=[];
+  for(const f of CAP_FILES){
+    const url=root+f;
+    const hit=await cache.match(url);
+    if(hit){const b=await hit.blob();plan.push({f,url,size:b.size,done:true})}
+    else plan.push({f,url,size:0,done:false});
+  }
+  let total=plan.reduce((a,x)=>a+x.size,0),loaded=plan.reduce((a,x)=>a+(x.done?x.size:0),0);
+  for(const it of plan)if(!it.done){it.size=await capSize(it.url);total+=it.size}
+  if(total<=0)total=CAP_MB*1024*1024;
+  const report=()=>capBar(Math.min(99,Math.round(100*loaded/Math.max(1,total))));
+  report();
+  for(const it of plan){
+    if(it.done)continue;
+    if(CAP.cancel)throw new Error('CANCELLED');
+    speechNode('auto','#autoStatus','جاري تحميل نموذج الكابشن ('+Math.round(total/1048576)+' ميجا)…');
+    const blob=await capFetchFile(it.url,n=>{loaded+=n;report()});
+    await cache.put(it.url,new Response(blob,{headers:{'content-type':'application/octet-stream','content-length':String(blob.size)}}));
+    report();
+  }
+  return total;
+}
 function capWorker(){
   if(CAP.worker)return CAP.worker;
-  const src="let pipe=null;self.onmessage=async(e)=>{const d=e.data;try{if(d.type==='load'){const m=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js');m.env.allowLocalModels=false;m.env.backends.onnx.wasm.numThreads=1;pipe=await m.pipeline('automatic-speech-recognition',d.model,{device:'wasm',dtype:'q8',progress_callback:g=>self.postMessage({type:'progress',status:g.status||'',progress:g.progress||0,file:g.file||''})});self.postMessage({type:'ready'})}else if(d.type==='run'){const o=await pipe(d.pcm,{language:'arabic',task:'transcribe',return_timestamps:true});self.postMessage({type:'result',id:d.id,chunks:o.chunks||[],text:o.text||''})}}catch(err){self.postMessage({type:'error',id:d.id||0,message:String(err&&err.message||err)})}};";
+  const src="let pipe=null;self.onmessage=async(e)=>{const d=e.data;try{if(d.type==='load'){const m=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js');m.env.allowLocalModels=false;m.env.backends.onnx.wasm.numThreads=1;pipe=await m.pipeline('automatic-speech-recognition',d.model,{device:'wasm',dtype:'q8',progress_callback:g=>self.postMessage({type:'progress',status:g.status||'',progress:g.progress||0,file:g.file||''})});self.postMessage({type:'ready'})}else if(d.type==='run'){const o=await pipe(d.pcm,{language:'arabic',task:'transcribe',return_timestamps:true,chunk_length_s:20,stride_length_s:3});self.postMessage({type:'result',id:d.id,chunks:o.chunks||[],text:o.text||''})}}catch(err){self.postMessage({type:'error',id:d.id||0,message:String(err&&err.message||err)})}};";
   CAP.worker=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
   CAP.worker.onmessage=e=>{
     const d=e.data;
-    if(d.type==='progress'){speechNode('auto','#autoStatus','جاري تحميل نموذج الكابشن (٢٥٠ ميجا أول مرة)…'+progressLabel(d));capBar(Number.isFinite(d.progress)?d.progress:0)}
+    if(d.type==='progress')speechNode('auto','#autoStatus','جاري تجهيز النموذج…'+progressLabel(d));
     else if(d.type==='ready'){const r=CAP.pending.get('ready');if(r){CAP.pending.delete('ready');r()}}
     else if(d.type==='result'||d.type==='error'){const r=CAP.pending.get(d.id);if(r){CAP.pending.delete(d.id);d.type==='error'?r(Promise.reject(new Error(d.message))):r(d)}}
   };
@@ -1643,19 +1699,29 @@ function capRun(w,pcm){
   const id=++CAP.id;
   return new Promise((res,rej)=>{CAP.pending.set(id,res);w.postMessage({type:'run',id,pcm},[pcm.buffer])});
 }
+function capWhy(e){
+  const m=String(e&&e.message||e);
+  if(/CANCELLED/.test(m))return 'اتلغى، مفيش كابشن اتضاف.';
+  if(/NET|Failed to fetch|network|HTTP \d|short read|load failed/i.test(m))return 'التحميل وقف لأن النت قطع. الملفات اللي خلصت محفوظة على الجهاز، دوس "ولّد كابشن" تاني وهيكمل من بعدها.';
+  if(/memory|alloc|Aborted|RangeError|OOM|enlarge|out of/i.test(m))return 'المتصفح مش لاقي ذاكرة كفاية يشغّل نموذج الكابشن. اقفل التطبيقات التانية في الموبايل وجرّب تاني.';
+  return 'حصلت مشكلة في الكابشن: '+m.slice(0,90);
+}
 async function autoCaptions(){
   if(SPEECH.auto.busy||!total())return;
   const g=segs(),kept=g.reduce((n,q)=>n+q.len,0);
-  if(kept>CAP.capSec){speechNode('auto','#autoStatus','اللي في التايملاين '+fmt(kept)+' والحد الأقصى '+fmt(CAP.capSec)+'. قصّر المقاطع وجرّب تاني.');return}
+  if(kept>CAP.capSec){speechNode('auto','#autoStatus','الكابشن بيعمل لحد دقيقتين من اللي في التايملاين. اللي عندك '+fmt(kept)+'، قصّر وجرّب تاني.');return}
   if(!CAP.warned){
-    const ok=confirm2('أول مرة هيحمّل نموذج الكابشن، حوالي ٢٥٠ ميجا من النت. يفضل تكون على الواي فاي. تحب نكمل؟');
-    if(!ok){speechNode('auto','#autoStatus','اتلغى. الكابشن محتاج تحميل النموذج أول مرة.');return}
+    const ok=confirm2('أول مرة هيحمّل نموذج الكابشن، حوالي ٨٠ ميجا من النت. يفضل الواي فاي. نكمل؟');
+    if(!ok){speechNode('auto','#autoStatus','اتلغى.');return}
     CAP.warned=true;
   }
   const token=editKey(snapshot()),epoch=projectEpoch;
   SPEECH.auto.busy=true;SPEECH.auto.cancel=false;SPEECH.auto.msg='جاري تجهيز النموذج…';renderAuto();
   const t0=performance.now();
   try{
+    await capEnsureModel();
+    if(CAP.cancel)throw new Error('CANCELLED');
+    speechNode('auto','#autoStatus','جاري تشغيل النموذج…');
     const w=capWorker();await capLoad(w);
     const cache=new Map(),lines=[];let done=0,offset=0,any=false;
     for(const q of g){
@@ -1680,9 +1746,10 @@ async function autoCaptions(){
           if(en-st<.15)continue;
           lines.push({text,start:offset+(base+st-q.ss)/q.rate,end:offset+(base+en-q.ss)/q.rate});
         }
-        done+=win.length/16000;
+        done+=winSec;
         const el=(performance.now()-t0)/1000,pct=Math.min(99,Math.round(100*done/Math.max(1,kept)));
-        speechNode('auto','#autoStatus','خلصت '+pct+'% · '+fmt(Math.min(done,kept))+' من '+fmt(kept)+(done>2?' · فاضل حوالي '+fmt(Math.max(1,el*(kept-Math.min(done,kept))/Math.max(1,done))):''));capBar(pct);
+        speechNode('auto','#autoStatus','خلصت '+pct+'% · '+fmt(Math.min(done,kept))+' من '+fmt(kept)+(done>2?' · فاضل حوالي '+fmt(Math.max(1,el*(kept-Math.min(done,kept))/Math.max(1,done))):''));
+        capBar(pct);
         if(off+WIN>=seg.length)break;
       }
       offset+=q.len;
@@ -1697,7 +1764,10 @@ async function autoCaptions(){
       x:.5,y:.82,size:5,color:'#ffffff',bg:true,bold:true,anim:'none'}));
     beginEdit();S.texts.push(...made);S.selCaption=made[0].id;draw(S.t);updateTC();save();
     SPEECH.auto.msg='اتضاف '+made.length+' سطر في '+fmt((performance.now()-t0)/1000)+'. راجع الكلام من تعديل الكابشن.';
-  }catch(e){console.warn('Local captions:',e);SPEECH.auto.msg='التوليد ما كملش ('+String(e&&e.message||e).slice(0,60)+'). جرّب تاني.'}
+  }catch(e){
+    console.warn('Local captions:',e);
+    SPEECH.auto.msg=capWhy(e);
+  }
   finally{SPEECH.auto.busy=false;SPEECH.auto.cancel=false;renderAuto();capBar(-1)}
 }
 let ttsPromise;
