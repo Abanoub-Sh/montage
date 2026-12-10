@@ -58,7 +58,6 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;heigh
 .key-marker{position:absolute;top:-4px;transform:translateX(-50%);pointer-events:auto;
   background:transparent;border:0;padding:0;width:24px;min-height:34px;color:#ffd378;font-size:15px}
 .key-marker[aria-pressed=true]{color:#fff;text-shadow:0 0 6px #ffa727;z-index:2}
-#toolGrid{max-height:32dvh;overflow-y:auto}
 #sec-keyframes .key-actions{display:flex;gap:6px;flex-wrap:wrap}
 #sec-keyframes .key-actions button{flex:1 1 auto}
 #strip{flex:0 0 auto;display:flex;gap:6px;overflow-x:auto;padding:6px 12px;min-height:74px;direction:ltr;
@@ -74,7 +73,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;heigh
   align-items:center;justify-content:center;color:var(--dim);font-size:11px;background:transparent}
 #tools{flex:0 0 auto;border-top:1px solid var(--line);background:var(--card)}
 #tools[hidden],#panel[hidden],#toolNav[hidden]{display:none}
-#toolGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:10px 10px calc(10px + env(safe-area-inset-bottom));}
+#toolGrid{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;padding:10px 12px 5px;gap:8px;scrollbar-width:thin;scrollbar-color:#616476 transparent;touch-action:pan-x}
+#toolGrid .tool-card{flex:0 0 92px;min-width:0}
+.tool-swipe-note{font-size:11px;color:var(--dim);margin-inline-end:auto;align-self:center}
 .tool-card{display:grid;justify-items:center;align-content:center;gap:5px;text-align:center;min-height:57px;padding:7px 2px;color:var(--fg);font-size:11px;line-height:1.25}
 .tool-card .icon{color:#ff9aad;font-size:17px;font-weight:700}
 #toolNav{display:flex;align-items:center;gap:8px;min-height:45px;padding:4px 11px;border-top:1px solid var(--line);background:var(--card)}
@@ -218,7 +219,7 @@ button{min-height:40px;border-radius:10px}button.pri{color:#241018}button:focus-
     <button type="button" class="tool-card" data-sec="tts"><span class="icon" aria-hidden="true">♬</span>نص لصوت</button>
     <button type="button" class="tool-card" data-sec="exp"><span class="icon" aria-hidden="true">↓</span>التصدير</button>
   </div>
-  <div class="tool-foot"><button type="button" id="logoSettings" class="gh">⚙ إعدادات العلامة المائية</button></div>
+  <div class="tool-foot"><span class="tool-swipe-note">اسحب عالجنب لباقي الأدوات</span><button type="button" id="logoSettings" class="gh">⚙ إعدادات العلامة المائية</button></div>
 </nav>
 <div id="toolNav" hidden><button type="button" id="backTools" class="gh">‹ كل الأدوات</button><strong id="toolTitle"></strong></div>
 <div id="panel" hidden>
@@ -404,9 +405,12 @@ function draw(t){
   S.texts.forEach(tx=>drawText(tx,t));
   if(S.logoEnabled&&wm.complete&&wm.naturalWidth){
     const {corner,size,opacity}=S.logo,ratio=wm.naturalHeight/wm.naturalWidth;
-    const ww=Math.min(W*size/100,H*0.90/ratio),wh=ww*ratio;
-    const mx=W*.05,my=Math.max(0,H*.11-W*.11*ratio);
-    const wx=corner[1]==='r'?W-mx-ww:mx,wy=corner[0]==='b'?H-my-wh:my;
+    // Anchor to the usable picture, not a letterbox bar. Keep the mark still as clips change.
+    const first=S.clips[0]?.el,iw=first?.videoWidth||W,ih=first?.videoHeight||H;
+    const fit=Math.min(W/iw,H/ih),pw=iw*fit,ph=ih*fit,px=(W-pw)/2,py=(H-ph)/2;
+    const ww=Math.min(pw*size/100,ph*.90/ratio),wh=ww*ratio;
+    const mx=pw*.05,my=Math.max(ph*.025,ph*.11-pw*.11*ratio);
+    const wx=px+(corner[1]==='r'?pw-mx-ww:mx),wy=py+(corner[0]==='b'?ph-my-wh:my);
     ctx.globalAlpha=opacity/100;ctx.drawImage(wm,wx,wy,ww,wh);ctx.globalAlpha=1;
   }
   ctx.restore()}
@@ -1451,10 +1455,10 @@ wm.src='data:image/webp;base64,'+[
 function renderWatermark(){
   const p=$('#sec-watermark');p.innerHTML='';
   const note=document.createElement('p');note.className='note';
-  note.textContent='اللوجو شغّال تلقائي. تقدر تقفله للمشروع ده، ومكانه وحجمه وشفافيته هيفضلوا محفوظين.';
+  note.textContent='اللوجو بيظهر تلقائي في كل مشروع جديد. تقدر تشيله من المشروع ده بس، ومكانه وحجمه وشفافيته هيفضلوا محفوظين.';
   p.appendChild(note);
   const toggle=document.createElement('button');toggle.type='button';toggle.setAttribute('aria-pressed',String(S.logoEnabled));
-  toggle.textContent=S.logoEnabled?'اللوجو شغّال':'اللوجو مقفول';
+  toggle.textContent=S.logoEnabled?'إزالة اللوجو من المشروع ده':'رجّع اللوجو للمشروع ده';
   toggle.onclick=()=>{S.logoEnabled=!S.logoEnabled;renderWatermark();draw(S.t);save()};p.appendChild(toggle);
   const change=(k,v)=>{S.logo[k]=v;storeLogo();draw(S.t);save()};
   p.appendChild(chips(Object.entries(logoCorners).map(([k,n])=>({k,n})),S.logo.corner,k=>change('corner',k)));
@@ -1849,8 +1853,6 @@ async function dbRead(name,k){const db=await idb();return new Promise((res,rej)=
   const store=db.transaction(name).objectStore(name),q=k===undefined?store.getAll():store.get(k);
   q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);
 })}
-function draftPointer(id){try{id?localStorage.setItem('montage-last-draft',id):localStorage.removeItem('montage-last-draft')}catch(e){}}
-function lastDraft(){try{return localStorage.getItem('montage-last-draft')}catch(e){return null}}
 function thumbnail(){try{if(!clipAt(S.t))return null;const c=document.createElement('canvas');c.width=160;c.height=Math.max(1,Math.round(160*S.H/S.W));
   c.getContext('2d').drawImage(cv,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.76)}catch(e){return null}}
 function packProject(){
@@ -1907,20 +1909,19 @@ function clearProject(){
 async function loadDraft(id){
   if(projectLoading||exporting||historySeeking)return;
   projectLoading=true;showHistory();syncWelcome('جاري فتح المشروع…');$('#draftStatus').textContent='جاري فتح المشروع…';
-  try{const data=await dbRead('drafts',id);if(!data)throw Error('no draft');clearProject();await applyDraft(data);currentDraft=id;draftPointer(id);$('#drafts').hidden=true}
+  try{const data=await dbRead('drafts',id);if(!data)throw Error('no draft');clearProject();await applyDraft(data);currentDraft=id;$('#drafts').hidden=true}
   catch(e){$('#draftStatus').textContent='المشروع ما اتفتحش؛ الملف الأصلي ممكن يكون غير متاح.';console.warn(e)}
   finally{projectLoading=false;syncWelcome();showHistory()}
 }
 async function restore(){
+  try{localStorage.removeItem('montage-last-draft')}catch(e){}
   try{
-    const id=lastDraft();if(id){const data=await dbRead('drafts',id);if(data){await applyDraft(data);currentDraft=id;return}draftPointer(null)}
     const legacy=await dbRead('p','cur');
     if(legacy?.clips?.length){
-      await applyDraft(legacy);currentDraft=nid();const c=S.clips[0];
-      await writeDraft(currentDraft,packProject(),{id:currentDraft,name:c.name,modified:Date.now(),thumb:thumbnail()||c.thumb},true);
-      draftPointer(currentDraft);
+      const id=nid(),c=legacy.clips[0];
+      await writeDraft(id,legacy,{id,name:c.name,modified:Date.now(),thumb:c.thumb||''},true);
     }
-  }catch(e){console.warn('Cannot reopen draft:',e)}
+  }catch(e){console.warn('Cannot migrate older draft:',e)}
 }
 let listEpoch=0;
 async function showDrafts(){
@@ -1938,7 +1939,7 @@ async function showDrafts(){
       del.onclick=async()=>{if(projectLoading||!confirm2('تحذف مسودة «'+rec.name+'» نهائيًا؟'))return;del.disabled=true;
         try{const db=await idb();await new Promise((res,rej)=>{const tx=db.transaction(['catalog','drafts'],'readwrite');
           tx.objectStore('catalog').delete(rec.id);tx.objectStore('drafts').delete(rec.id);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)});
-          if(lastDraft()===rec.id)draftPointer(null);showDrafts();
+          showDrafts();
         }catch(e){status.textContent='المسودة ما اتحذفتش.';del.disabled=false}};
       card.append(open,del);list.append(card);
     }
@@ -1947,7 +1948,7 @@ async function showDrafts(){
 async function leaveProject(){
   if(projectLoading||exporting||historySeeking||importing)return;
   $('#leaveProject').disabled=true;pause();
-  try{await flushDraft();draftPointer(null);clearProject()}
+  try{await flushDraft();clearProject()}
   catch(e){alert('ماقدرناش نحفظ المسودة. سيب الصفحة مفتوحة عشان ما تفقدش تعديلاتك.')}
   finally{$('#leaveProject').disabled=false}
 }
@@ -1969,7 +1970,7 @@ async function addVideos(files){
   }
   importing=false;
   if(!added.length){syncWelcome('ماقدرناش نفتح الفيديو. جرّب MP4 بصيغة H.264.');return}
-  await waitToEdit();beginEdit();if(!currentDraft){currentDraft=nid();draftPointer(currentDraft)}S.clips.push(...added);if(!S.sel)S.sel=added[0].id;
+  await waitToEdit();beginEdit();if(!currentDraft){currentDraft=nid();S.logo=logoDefaults();S.logoEnabled=true}S.clips.push(...added);if(!S.sel)S.sel=added[0].id;
   $('#hint').classList.add('hide');syncWelcome();
   renderStrip();renderClips();if(activeTool==='fx')renderFx();if(activeTool==='motion')renderMotion();applyAspect();seekTo2(S.t);save();
 }
@@ -2079,4 +2080,4 @@ function wire(){
 wire();
 </script>
 </body>
-</html>
+  </html>
